@@ -5,6 +5,7 @@ module HieFuzz.Walk
   , ExprPattern(..)
   , findFunctionSpan
   , listFunctionNames
+  , listFunctionTypes
   , findHoles
   ) where
 
@@ -38,9 +39,9 @@ import GHC.Types.Name.Occurrence (occNameString)
 import GHC.Types.SrcLoc (RealSrcSpan, containsSpan)
 import GHC.Unit.Module (moduleNameString, moduleName)
 
+import HieFuzz.Registry (defaultValueFor')
 import HieFuzz.TcInfer (firstMaybeInnerTypeFromTcg)
 import HieFuzz.Type (renderTypeKey)
-import HieFuzz.Registry (defaultValueFor)
 
 -- | A "hole" we've identified: a place in the source that has a known type
 -- and which we know how to mutate.
@@ -79,15 +80,16 @@ data ExprPattern
   = JustApp
     -- ^ `Just <arg>` rewrites to `Nothing` (constant; discards arg).
   | NothingExpr !Text
-    -- ^ `Nothing` rewrites to `Just <concrete>`. The Text is the rendered
-    -- inner type (e.g. `"Int"`) from which `defaultValueFor` synthesises
-    -- a runtime-valid sample. The matcher only emits this hole when a
-    -- concrete inner type can be inferred from an ancestor AST node;
-    -- without that, no `NothingExpr` mutation is offered at all (we
-    -- refuse to fall back to `Just undefined`).
-  | IfFlip !RealSrcSpan !RealSrcSpan !RealSrcSpan
-    -- ^ `if c then a else b` rewrites to `if not (c) then b else a`. The
-    -- three spans cover c, a, b respectively, in source order.
+    -- ^ `Nothing` rewrites to `(Just <concrete-sample>)`. The Text
+    -- is the rendered inner type (e.g. `"Int"`). The matcher only
+    -- emits this hole when:
+    --   * a concrete inner type can be inferred (ancestor AST,
+    --     `TcGblEnv`, or a local binder — bare type variables are
+    --     refused), AND
+    --   * the registry has a sample value for that inner type
+    --     (`defaultValueFor'`).
+    -- We never fall back to `Just undefined`: every emitted mutation
+    -- is a real evaluable expression.
   | NotDrop !RealSrcSpan
     -- ^ `not <arg>` rewrites to `<arg>`. Span covers the argument.
   | NegateDrop !RealSrcSpan
@@ -199,6 +201,46 @@ listFunctionNames hf =
           | Set.member x seen = go seen xs
           | otherwise         = x : go (Set.insert x seen) xs
 
+-- | Top-level FunBind `(name, rendered-type-key)` pairs in source order.
+-- Used by `pickId`'s candidate-discovery pipeline: when the hole's
+-- type involves a domain type Hoogle can't see, we look for other
+-- top-level bindings in the same module with the same type and offer
+-- them as swap candidates.
+listFunctionTypes :: HieFile -> [(String, Text)]
+listFunctionTypes hf =
+  let tyArr = hie_types hf
+  in [ entry
+     | ast <- Map.elems (getAsts (hie_asts hf))
+     , n   <- nodeChildren ast
+     , Just entry <- [funBindNameAndType tyArr n]
+     ]
+
+-- | If the node is a `FunBind`, return `(name, rendered-type)` for the
+-- binding. Mirrors `funBindName`'s detection logic and additionally
+-- reads `identType` off the binding-site identifier.
+funBindNameAndType :: Array TypeIndex HieTypeFlat -> HieAST TypeIndex -> Maybe (String, Text)
+funBindNameAndType tyArr (Node sni _ kids) = do
+  ni <- Map.lookup SourceInfo (getSourcedNodeInfo sni)
+  guard (hasAnnot "FunBind" (nodeAnnotations ni))
+  case
+    [ (occNameString (nameOccName nm), renderTypeKey (recoverFullType ti tyArr))
+    | kid <- kids ++ concatMap nodeChildren kids
+    , let kni = Map.lookup SourceInfo (getSourcedNodeInfo (case kid of Node s _ _ -> s))
+    , Just nf <- [kni]
+    , (Right nm, dets) <- Map.toList (nodeIdentifiers nf)
+    , any isBindingCtx (Set.toList (identInfo dets))
+    , ti <- maybeToList (identType dets)
+    ] of
+    (e:_) -> Just e
+    []    -> Nothing
+  where
+    isBindingCtx ci = case ci of
+      MatchBind      -> True
+      ValBind {}     -> True
+      PatternBind {} -> True
+      Decl {}        -> True
+      _              -> False
+
 -- | If the node is a `FunBind`, return the name it binds (from HIE's
 -- `ContextInfo` markers). Mirrors `isFunBindFor`'s detection.
 funBindName :: HieAST a -> Maybe String
@@ -274,35 +316,42 @@ findHoles
   -> RealSrcSpan          -- the function span
   -> HieFile
   -> [Hole]
-findHoles src importSet mTcg bodySpan hf =
-  let tyArr   = hie_types hf
-      asts    = Map.elems (getAsts (hie_asts hf))
-      -- `LambdaToId` rewrites to `id`; only safe when Prelude (or an
-      -- alt-Prelude that re-exports `id`) is in scope.
-      preludeVisible =
-        Set.member "Prelude" importSet
-        || any (`Set.member` importSet)
-               ["Protolude", "Relude", "Prelude.Compat", "ClassyPrelude", "Universum", "RIO"]
-      -- Pre-pass: collect every OccName whose use context info contains
-      -- `Use`. PatWildcard then fires only for VarPats whose name is
-      -- absent from this set -- i.e., bound but never referenced.
-      usedNames = collectUsedNames bodySpan asts
-      -- Pre-pass: collect name -> type for every locally-bound VarPat,
-      -- regardless of where it lives in the AST. The use-site SVR check
-      -- consults this when the use-site HsVar's identType is empty (HIE
-      -- often elides type info on uses; bindings always carry it).
-      localTypes = collectLocalNameTypes tyArr bodySpan asts
-  in concatMap (walkAst tyArr localTypes usedNames Map.empty preludeVisible False []) asts
+findHoles src importSet0 mTcg bodySpan hf =
+  concatMap (walkAst Map.empty preludeVisible False []) asts
   where
+    tyArr   = hie_types hf
+    asts    = Map.elems (getAsts (hie_asts hf))
+    curMod  = moduleNameString (moduleName (hie_module hf))
+    -- Same-module identifiers always count as in-scope. Without this,
+    -- `externalIdent` would reject every reference to a sibling
+    -- top-level binding (the current module isn't in its own
+    -- importSet) and `pickId`'s module-local candidate source would
+    -- never fire.
+    importSet = Set.insert curMod importSet0
+    -- `LambdaToId` rewrites to `id`; only safe when Prelude (or an
+    -- alt-Prelude that re-exports `id`) is in scope.
+    preludeVisible =
+      Set.member "Prelude" importSet
+      || any (`Set.member` importSet)
+             ["Protolude", "Relude", "Prelude.Compat", "ClassyPrelude", "Universum", "RIO"]
+    -- Pre-pass: collect every OccName whose use context info contains
+    -- `Use`. PatWildcard then fires only for VarPats whose name is
+    -- absent from this set -- i.e., bound but never referenced.
+    usedNames = collectUsedNames bodySpan asts
+    -- Pre-pass: collect name -> type for every locally-bound VarPat,
+    -- regardless of where it lives in the AST. The use-site SVR check
+    -- consults this when the use-site HsVar's identType is empty (HIE
+    -- often elides type info on uses; bindings always carry it).
+    localTypes = collectLocalNameTypes tyArr bodySpan asts
     -- `inSection` tracks whether some strict ancestor was an HsSection node.
     -- `ancestorTys` is the list of every ancestor node's rendered type, in
     -- innermost-first order. We use it to infer concrete instantiations for
     -- expression patterns whose own node carries only a polymorphic type
     -- (e.g. a bare `Nothing` has HIE type `Maybe a`; the enclosing GRHS
     -- node carries the actual `Maybe Int` from the function signature).
-    walkAst tyArr localTypes usedNames scope preludeVis inSec ancestorTys n@(Node sni s kids)
+    walkAst scope preludeVis inSec ancestorTys n@(Node sni s kids)
       | not (containsSpan bodySpan s) =
-          concatMap (walkAst tyArr localTypes usedNames scope preludeVis inSec ancestorTys) kids
+          concatMap (walkAst scope preludeVis inSec ancestorTys) kids
       | otherwise =
           let inSec'    = inSec || isSectionAnn sni
               ownTys    = case Map.lookup SourceInfo (getSourcedNodeInfo sni) of
@@ -316,7 +365,7 @@ findHoles src importSet mTcg bodySpan hf =
               -- not siblings or unrelated cousins -- contribute peers.
               newBindings = collectBindingsAt tyArr n
               scope'      = foldr (\(ty, nm) -> Map.insertWith (++) ty [nm]) scope newBindings
-              recurse    = concatMap (walkAst tyArr localTypes usedNames scope' preludeVis inSec' ancestors') kids
+              recurse    = concatMap (walkAst scope' preludeVis inSec' ancestors') kids
           in case classifyParenNegLit tyArr n of
                -- HsPar(NegApp(HsLit ..)) collapses into a single LitHole whose
                -- span covers the surrounding parens. This avoids producing
@@ -534,6 +583,12 @@ classifyLocalUse
 classifyLocalUse tyArr localTypes scope (Node sni s _) = do
   ni <- Map.lookup SourceInfo (getSourcedNodeInfo sni)
   guard (hasAnnot "HsVar" (nodeAnnotations ni))
+  -- Skip record-pun nodes (`Box { contents, count }`) — the local
+  -- variable name doubles as the field name, so swapping a different
+  -- local in only changes the pun's value-side and creates
+  -- `{ count, count }` (duplicate field, missing field). See
+  -- `isRecordFieldBind`.
+  guard (not (isRecordFieldBind (nodeAnnotations ni)))
   -- Collect local names this node refers to. A local has
   -- nameModule_maybe == Nothing on its Name.
   let localRefs =
@@ -574,13 +629,29 @@ classifyNode importSet tyArr (Node sni s _) = do
       let key = renderTypeKey (recoverFullType ti tyArr)
       pure (Hole s LitHole key "" False)  -- source filled in by caller
     else if isVarExpr anns
-      then case externalIdent importSet ni of
-             Nothing       -> Nothing
-             Just (m, occ) -> do
-               ti <- lastMaybe (nodeType ni)
-               let key = renderTypeKey (recoverFullType ti tyArr)
-               pure (Hole s (IdHole m occ) key "" False)
+      -- Under `NamedFieldPuns`, a record construction like
+      -- `Box { contents, count }` parses with the field-pun nodes
+      -- carrying BOTH the `HsVar` annotation AND `HsFieldBind`/
+      -- `HsRecField`/`HsRecUpdField`. A swap at that position would
+      -- emit `Box { Mod.testFoo, count }`, which isn't valid Haskell
+      -- (the field name has to match an actual field of the record).
+      -- Refuse to classify these as IdHoles; the field-binding role
+      -- isn't a swappable expression.
+      then if isRecordFieldBind anns
+             then Nothing
+             else case externalIdent importSet ni of
+                    Nothing       -> Nothing
+                    Just (m, occ) -> do
+                      ti <- lastMaybe (nodeType ni)
+                      let key = renderTypeKey (recoverFullType ti tyArr)
+                      pure (Hole s (IdHole m occ) key "" False)
       else Nothing
+
+isRecordFieldBind :: Set NodeAnnotation -> Bool
+isRecordFieldBind anns =
+  hasAnnot "HsFieldBind" anns
+  || hasAnnot "HsRecField" anns
+  || hasAnnot "HsRecUpdField" anns
 
 -- | Recognize whole-expression mutation shapes. Dispatches to the per-
 -- pattern matchers. Adding a new pattern: define the matcher, give it an
@@ -602,7 +673,6 @@ classifyExprPattern tyArr localTypes mTcg src preludeVis usedNames ancestorTys n
     matchers =
       [ matchJustApp n
       , matchNothingExpr mTcg localTypes ancestorTys n
-      , matchIfFlip n
       , matchNotDrop n
       , matchNegateDrop n
       , matchArithIdentity src n
@@ -654,8 +724,12 @@ matchJustApp (Node sni s kids) = do
 --      function's local Maybe-bindings to all agree on the same `T`;
 --      if the function mixes `Maybe Int` and `Maybe Bool` locals we
 --      refuse rather than guess.
--- If neither path yields a concrete inner, we refuse to emit the hole
--- (no `Just undefined` fallback).
+-- If no path yields a *concrete* inner (i.e. every candidate type
+-- still has a free type variable), we refuse to emit the hole.
+-- And even when a concrete inner IS found, we additionally require
+-- the registry to have a sample value for it (`defaultValueFor'`).
+-- We never fall back to `Just undefined` — every emitted mutation
+-- is a real, runtime-evaluable expression.
 matchNothingExpr
   :: Maybe TcGblEnv
   -> Map.Map String Text
@@ -669,11 +743,13 @@ matchNothingExpr mTcg localTypes ancestorTys (Node sni s _) = do
   innerTy <- firstMaybeInnerType ancestorTys
              `orElse` (mTcg >>= flip firstMaybeInnerTypeFromTcg s)
              `orElse` uniqueLocalMaybeInner localTypes
-  -- Defensive: only emit if we can synthesise a real value of innerTy.
-  -- `firstMaybeInnerType` already filters out polymorphic shapes, but a
-  -- user-defined inner type (e.g. `Maybe Foo`) won't have a registered
-  -- sample. In that case we skip rather than fall back to `Just undefined`.
-  _ <- defaultValueFor innerTy
+  -- Only emit the hole when the registry can produce a real sample
+  -- value for the inner type. We deliberately do NOT fall back to
+  -- `(Just undefined)` / `(Just (undefined :: T))`: every emitted
+  -- mutation must be a concrete, runtime-evaluable expression, not a
+  -- bottom. User-defined types without a registered sample are
+  -- silently skipped.
+  _ <- defaultValueFor' innerTy
   pure (Hole s (ExprHole (NothingExpr innerTy)) "" "" False)
   where
     orElse (Just x) _ = Just x
@@ -752,16 +828,6 @@ refersTo qname ni =
         , Just m <- [nameModule_maybe nm]
         ]
   in qname `elem` qnames
-
--- `if c then a else b`: HsIf with exactly three children.
-matchIfFlip :: HieAST TypeIndex -> Maybe Hole
-matchIfFlip (Node sni s kids) = do
-  ni <- Map.lookup SourceInfo (getSourcedNodeInfo sni)
-  guard (hasAnnot "HsIf" (nodeAnnotations ni))
-  case kids of
-    [c, t, e] ->
-      pure (Hole s (ExprHole (IfFlip (nodeSpan c) (nodeSpan t) (nodeSpan e))) "" "" False)
-    _ -> Nothing
 
 -- `not <arg>`: HsApp whose function is `GHC.Classes.not`. The rewrite drops
 -- the `not` and leaves the argument bare. This flips Boolean polarity at

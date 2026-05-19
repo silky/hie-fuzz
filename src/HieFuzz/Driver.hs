@@ -119,11 +119,25 @@ compileToHie cfg src = do
           -- `ghc-options` inject via `scExtraGhcArgs`. Putting them in
           -- baseArgs (i.e. first) lets the project's own flags re-enable
           -- the warning we're trying to suppress.
-          suppressArgs = ["-Wno-unused-packages"]
-          args = baseArgs ++ includeArgs ++ envArgs ++ scExtraGhcArgs cfg
-              ++ suppressArgs ++ [src]
-      let procSpec = (proc "ghc" args) { cwd = scCwd cfg }
-      (ec, _out, err) <- readCreateProcessWithExitCode procSpec ""
+          baseSuppress = ["-Wno-unused-packages"]
+          runGhc extraSuppress = do
+            let args = baseArgs ++ includeArgs ++ envArgs
+                    ++ scExtraGhcArgs cfg ++ baseSuppress ++ extraSuppress
+                    ++ [src]
+                procSpec = (proc "ghc" args) { cwd = scCwd cfg }
+            readCreateProcessWithExitCode procSpec ""
+      (ec0, _out0, err0) <- runGhc []
+      -- On a typechecker-rejection, retry once with
+      -- `-fdefer-type-errors` so we still get an HIE artefact to walk.
+      -- Files with marginal type errors then yield mutations for the
+      -- *valid* functions in the same file. Driver-level failures
+      -- (parse error, missing module, etc.) don't benefit from the
+      -- retry, so we leave them as the original error.
+      (ec, err) <- case ec0 of
+        ExitFailure _ | looksLikeTypeError err0 -> do
+          (ec1, _, err1) <- runGhc ["-fdefer-type-errors", "-fdefer-typed-holes"]
+          pure (ec1, err1)
+        _ -> pure (ec0, err0)
       case ec of
         ExitFailure c ->
           pure (Left (GhcCompileFailed c err))
@@ -147,6 +161,34 @@ compileToHie cfg src = do
               case loadAttempt :: Either SomeException HieFile of
                 Right hf -> pure (Right (hf, srcBytes))
                 Left e   -> pure (Left (interpretLoadFailure (show e)))
+
+-- | Heuristic: does this stderr look like a typechecker rejection (as
+-- opposed to a parse error, missing module, or wrong package
+-- environment)? The retry with `-fdefer-type-errors` only makes sense
+-- for the former; for the latter, deferring won't help and we want
+-- the original error to surface.
+looksLikeTypeError :: String -> Bool
+looksLikeTypeError err =
+  any (`isInfixOf'` err)
+    [ "Couldn't match"
+    , "No instance for"
+    , "Ambiguous type variable"
+    , "Could not deduce"
+    , "Variable not in scope"
+    , "Not in scope:"
+    , "Rigid type variable"
+    , "type doesn't match"
+    , "type signature"
+    , "is applied to too many arguments"
+    , "is applied to too few arguments"
+    , "Occurs check"
+    , "expected type"
+    , "Expected:"
+    , "Cannot satisfy"
+    ]
+  where
+    isInfixOf' needle hay = any (needle `isPrefixOf`) (tails' hay)
+    tails' xs = xs : case xs of { [] -> []; _:rest -> tails' rest }
 
 -- | If the panic was the well-known "hie file versions don't match",
 -- surface that as a structured `HieVersionMismatch`. Otherwise wrap
@@ -292,7 +334,15 @@ compileToHieRich cfg srcPath = withMaybeCwd (scCwd cfg) $ do
           -- so a project that puts `-Wall` or `-Wunused-packages` in
           -- its cabal `ghc-options` can't re-enable what we just
           -- silenced.
-          extraArgs = envArgs ++ scExtraGhcArgs cfg ++ ["-w", "-Wno-unused-packages"]
+          -- `-fdefer-type-errors` / `-fdefer-typed-holes` turn type
+          -- errors into runtime exceptions so the GHC API still
+          -- produces a typechecked module (and HIE) on marginally
+          -- type-erroneous files. This lets hie-fuzz mutate the
+          -- valid functions in a file even when one definition has
+          -- a stale type signature.
+          extraArgs = envArgs ++ scExtraGhcArgs cfg
+                   ++ ["-w", "-Wno-unused-packages"
+                      , "-fdefer-type-errors", "-fdefer-typed-holes"]
           located   = map (mkGeneralLocated "<hie-fuzz>") extraArgs
       -- Apply -package-env / -XLanguageExtension / -package etc. through
       -- the official flag parser so they go through the same code path

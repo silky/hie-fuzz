@@ -8,6 +8,7 @@ module HieFuzz.Type
   ) where
 
 import Data.Array (Array)
+import Data.Char (isDigit)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
 import qualified Data.Text as T
@@ -79,6 +80,14 @@ renderTy tm prec (Roll t) = case t of
          ("[]",   [a]) -> "[" <> renderTy tm 0 a <> "]"
          ("List", [a]) -> "[" <> renderTy tm 0 a <> "]"
          (")",  _)     -> "()"
+         -- GHC ≥ 9.10's HIE renders unit and tuples with internal names
+         -- (`Unit`, `Tuple2`, …). Normalise to user-spelling so registry
+         -- lookups (which key on `()` / `(a, b)`) hit.
+         ("Unit", [])  -> "()"
+         (con, as)
+           | isTupleName con
+           , not (null as)
+           -> "(" <> T.intercalate ", " (map (renderTy tm 0) as) <> ")"
          (con,  [])    -> T.pack con
          (con,  as)    ->
            let body = T.intercalate " "
@@ -132,7 +141,15 @@ isTupleCon tc =
   let s = occNameString (nameOccName (ifaceTyConName tc))
   in case s of
        '(':rest -> all (`elem` (",)" :: String)) rest
-       _        -> False
+       _        -> isTupleName s
+
+-- | `Tuple2`, `Tuple3`, … — GHC's internal tycon names for the n-ary
+-- tuple type constructors. Matched here so renderTy can spell them as
+-- `(a, b)` etc. for downstream registry/Hoogle key matching.
+isTupleName :: String -> Bool
+isTupleName s = case s of
+  'T':'u':'p':'l':'e':n@(_:_) -> all isDigit n
+  _                           -> False
 
 parensIf :: Bool -> Text -> Text
 parensIf False t = t

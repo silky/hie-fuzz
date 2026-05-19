@@ -2,6 +2,7 @@
 module HieFuzz.Iface
   ( lookupConstructors
   , lookupConstructorsHybrid
+  , lookupSiblingConstructors
   ) where
 
 import Control.Exception (try, SomeException)
@@ -15,7 +16,9 @@ import System.Process (readCreateProcessWithExitCode, proc)
 
 import GHC.Driver.Env (HscEnv, hscEPS)
 import GHC.Core.TyCon (TyCon, tyConDataCons_maybe, tyConName)
-import GHC.Core.DataCon (dataConName)
+import GHC.Core.DataCon (dataConName, dataConTyCon, dataConSourceArity)
+import GHC.Tc.Types (TcGblEnv (..))
+import GHC.Types.TypeEnv (typeEnvElts)
 import GHC.Types.TyThing (TyThing(..))
 import GHC.Types.Name (nameOccName, nameModule_maybe)
 import GHC.Types.Name.Occurrence (occNameString)
@@ -108,6 +111,55 @@ lookupConstructorsViaHsc hsc modName tyName = do
             Just m  -> moduleNameString (moduleName m) == modName
             Nothing -> False
       in modOk && occNameString (nameOccName nm) == tyName
+
+-- | Given a constructor name (e.g. `"Just"`) and its home module
+-- (e.g. `"GHC.Internal.Maybe"`), look up the constructor in the live
+-- `HscEnv` and return the *other* constructors of its parent data
+-- type. Empty list if the name isn't a data constructor, the type
+-- isn't algebraic, or the constructor is the type's only one.
+--
+-- Used by `pickId` as an additional candidate source for IdHoles
+-- whose original is a data constructor — enabling mutations like
+-- `Red → Blue` for `data Color = Red | Blue | Green` and
+-- `Just x → Right x` for `Either`-style swaps where Hoogle can't see
+-- the user's domain types.
+lookupSiblingConstructors :: HscEnv -> Maybe TcGblEnv -> String -> String -> IO [String]
+lookupSiblingConstructors hsc mTcg modName ctorName = do
+  eps <- hscEPS hsc
+  let epsThings = nonDetNameEnvElts (eps_PTE eps)
+      homeThings = case mTcg of
+        Just g  -> typeEnvElts (tcg_type_env g)
+        Nothing -> []
+      things = epsThings ++ homeThings
+      -- Conservative: only emit siblings when both the original
+      -- constructor and the candidate are nullary. This guarantees a
+      -- type-safe swap (`Red <-> Blue` for `data Color = Red | Blue`)
+      -- without engaging type-class machinery. Parameterised data
+      -- constructors (`Just`, `Right`, `Node`) are out of scope here
+      -- and continue to flow through the JustApp / NothingExpr
+      -- ExprPattern path or Hoogle.
+      siblings =
+        [ map (nameOf . dataConName) otherCons
+        | ATyCon tc <- things
+        , Just cs <- [tyConDataCons_maybe tc]
+        , match : _ <- [filter (isCtor . dataConName) cs]
+        , dataConSourceArity match == 0
+        , let parentTc = dataConTyCon match
+        , Just parentCs <- [tyConDataCons_maybe parentTc]
+        , let otherCons = filter sibling parentCs
+        , not (null otherCons)
+        ]
+      sibling c =
+        nameOf (dataConName c) /= ctorName
+        && dataConSourceArity c == 0
+  pure (concat (take 1 siblings))
+  where
+    nameOf = occNameString . nameOccName
+    isCtor nm =
+      nameOf nm == ctorName
+      && case nameModule_maybe nm of
+           Just m  -> moduleNameString (moduleName m) == modName
+           Nothing -> False
 
 debugWarn :: String -> String -> IO ()
 debugWarn modName tyName = do

@@ -2,7 +2,7 @@ imports in scope: ["Control.Applicative","Control.Monad","Data.Bool","Data.Char"
 
 function span: SrcSpanMultiLine "tests/T09_NonPreludeImport.hs" 27 1 33 24
 
-holes (24):
+holes (22):
   Id  GHC.Internal.Data.Maybe.fromMaybe  ::  a -> Maybe a -> a
   Lit  ::  Int
   Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
@@ -11,12 +11,10 @@ holes (24):
   Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
   Lit  ::  Int
   Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
-  Expr IfFlip SrcSpanOneLine "tests/T09_NonPreludeImport.hs" 30 11 20 SrcSpanOneLine "tests/T09_NonPreludeImport.hs" 30 26 28 SrcSpanOneLine "tests/T09_NonPreludeImport.hs" 30 34 36  ::  
   Id  GHC.Internal.Data.Maybe.isJust  ::  Maybe a -> Bool
   Lit  ::  Int
   Lit  ::  Int
   Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
-  Expr IfFlip SrcSpanOneLine "tests/T09_NonPreludeImport.hs" 31 11 23 SrcSpanOneLine "tests/T09_NonPreludeImport.hs" 31 29 31 SrcSpanOneLine "tests/T09_NonPreludeImport.hs" 31 37 39  ::  
   Id  GHC.Internal.Data.Maybe.isNothing  ::  Maybe a -> Bool
   Lit  ::  Int
   Lit  ::  Int

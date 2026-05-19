@@ -2,10 +2,9 @@ imports in scope: ["Control.Applicative","Control.Monad","Data.Bool","Data.Char"
 
 function span: SrcSpanMultiLine "tests/T08_CaseAndIf.hs" 26 1 31 47
 
-holes (20):
+holes (17):
   Id  GHC.Classes.compare  ::  Ord a => a -> a -> Ordering
   Lit  ::  Int
-  Expr IfFlip SrcSpanOneLine "tests/T08_CaseAndIf.hs" 27 12 21 SrcSpanOneLine "tests/T08_CaseAndIf.hs" 27 27 37 SrcSpanOneLine "tests/T08_CaseAndIf.hs" 27 43 48  ::  
   Id  GHC.Classes.<  ::  Ord a => a -> a -> Bool
   Lit  ::  Int
   Lit  ::  String
@@ -13,12 +12,10 @@ holes (20):
   Lit  ::  String
   Id  GHC.Internal.Real.mod  ::  Integral a => a -> a -> a
   Lit  ::  Int
-  Expr IfFlip SrcSpanOneLine "tests/T08_CaseAndIf.hs" 30 13 20 SrcSpanOneLine "tests/T08_CaseAndIf.hs" 30 26 36 SrcSpanOneLine "tests/T08_CaseAndIf.hs" 30 42 48  ::  
   Id  GHC.Classes.>  ::  Ord a => a -> a -> Bool
   Lit  ::  Int
   Lit  ::  String
   Lit  ::  String
-  Expr IfFlip SrcSpanOneLine "tests/T08_CaseAndIf.hs" 31 13 19 SrcSpanOneLine "tests/T08_CaseAndIf.hs" 31 26 35 SrcSpanOneLine "tests/T08_CaseAndIf.hs" 31 42 47  ::  
   Id  GHC.Classes.>  ::  Ord a => a -> a -> Bool
   Lit  ::  Int
   Lit  ::  String

@@ -4,13 +4,39 @@ Type-aware Haskell mutation testing. Given a source file and a function
 name, `hie-fuzz` compiles the file to GHC's HIE format, finds spots inside
 the target function it can safely change — literals, in-scope identifiers,
 and a small catalogue of expression shapes — and emits a copy of the file
-with one of them rewritten. Mutation candidates are type-aware: identifiers
-come from Hoogle, filtered to names the source's imports actually expose.
+with one of them rewritten.
+
+Mutation candidates are type-aware and come from five sources, merged and
+filtered by visibility on every hole:
+
+1. **Hoogle** — exact-type queries against a (possibly local) Hoogle
+   instance.
+2. **Static registry** — a hard-coded set of "shape" groups
+   (`Num a => a -> a -> a` → `(+) / (-) / (*)`, `Ord a => a -> a -> Bool`
+   → `(<) / (>) / (<=) / (>=)`, traversal-family swaps, etc.) for cases
+   Hoogle's ranking buries.
+3. **Module-local FunBinds** — every top-level binding in the current
+   module is indexed by its rendered type-key and offered as a candidate
+   on type-key equality.
+4. **Nullary ADT siblings** — for an identifier that's a nullary data
+   constructor, the other nullary constructors of the same parent type
+   (loaded via the GHC API's home + external package state) are offered
+   (e.g. `data Color = Red | Blue | Green` → swap between any two).
+5. **Project-wide HIE walk** — every `.hie` file under `dist-newstyle`
+   for the source's package and its `build-depends` (library components
+   only) is indexed by type-key; matching candidates are added if the
+   home module is already in the source's import set.
+
+Optionally, with `--auto-import`, the project-HIE source also keeps
+cross-module candidates whose home module isn't currently imported; the
+mutation patch then injects an `import qualified Mod` line alongside the
+splice.
 
 Every emitted mutation is **type-safe by construction**: each matcher
-carries a guard that proves type compatibility before emitting a hole, and
-no path falls back to `undefined`. The full test suite typechecks every
-mutation it produces.
+carries a guard that proves type compatibility before emitting a hole,
+and no path ever falls back to `undefined`. The full test suite
+typechecks every mutation it produces. See `COMPILE_SAFETY_AUDIT.md`
+for the per-path argument.
 
 ## Quick demo
 
@@ -198,6 +224,8 @@ git apply demo.patch          # apply this one mutation to the working tree
 | `--diff` | Emit a git-style unified diff against the original. **Default under `--sweep`**; in single-file mode this opts in (otherwise the full mutated source is printed). Each diff is applicable via `git apply` or `patch -p1`. |
 | `--compact` | Opt OUT of unified-diff output. Under `--sweep`, restores the legacy `before  =>  after` per-line summary. In single-file mode it's a no-op (same as the default). |
 | `--hoogle-url URL` | Hoogle endpoint (default `https://hoogle.haskell.org`). |
+| `--out-dir DIR` | Under `--sweep`, write each mutation to `<DIR>/<Module>.<fn>.diff` (numbered `.2.diff`, `.3.diff`, … when a function has multiple unique mutations). Implies `--diff`; rejected if combined with `--compact`. Diff labels are CWD-relative, so the patches apply with `patch -p1` from the invocation directory. |
+| `--auto-import` | Allow mutations that add a new `import qualified Mod` line when the picked candidate's home module isn't already imported. **Off by default**: every mutation stays a local edit to the function body. When on, the project-HIE candidate pool widens — at the cost of mutations touching the import block. |
 | `HIE_FUZZ_DEBUG=1` (env) | Dump in-scope imports, the function span, the classified holes, and the within-span AST. Skips mutation. |
 
 If the initial compile fails without `--cabal`, hie-fuzz auto-detects an
@@ -229,7 +257,7 @@ compute x y = (y * 2) + (y - 3) * 4 + 7            # LocalIdHole: x -> y
 compute x y = (x * 2) + (x - 3) * 4 + 7            # LocalIdHole: y -> x
 ```
 
-### 2. `if` flip from a sweep
+### 2. Operator + literal jitter from a sweep
 
 `--sweep` is the easiest way to see expression rewrites in action because
 it runs many attempts and surfaces every unique diff:
@@ -240,9 +268,11 @@ $ hie-fuzz --sweep demos --per-function 12 --seed 7
 MODULE: D07_If.hs
   abs' :
     abs' n = if n < 0 then negate n else n
-      =>  abs' n = if not (n < 0) then n else negate n      # IfFlip
+      =>  abs' n = if n > 0 then negate n else n            # IdHole < => >
     abs' n = if n < 0 then negate n else n
       =>  abs' n = if n < (-14) then negate n else n        # LitHole
+    abs' n = if n < 0 then negate n else n
+      =>  abs' n = if n < 0 then abs n else n               # IdHole negate => abs
 ...
 ```
 
@@ -320,31 +350,61 @@ generating a stack of "what if?" variants for a code reviewer.
 
 ### Literals
 
-`Int`, `Integer`, `Double`, `Bool`, `Char`, `String`, `[Int]`, `[Bool]`,
-`[String]`. Values drawn from QuickCheck. Strings and `Char`s are biased
-to printable ASCII so the output stays readable.
+`Int`, `Integer`, `Word`, `Word8/16/32/64`, `Int8/16/32/64`, `Natural`,
+`Double`, `Float`, `Bool`, `Char`, `String`, `[Int]`, `[Bool]`,
+`[String]`, plus `Text` and `ByteString` (only when the source enables
+`OverloadedStrings`). Values are drawn from QuickCheck and biased to
+printable ASCII for strings/chars so the output stays readable.
 
-### Identifiers (Hoogle-driven)
+Polymorphic-class literals are normalised: `Num a => a` falls back to
+`Int`, `Fractional a => a` to `Double`, `IsString a => a` to `String` —
+so a bare `42` under a polymorphic signature still gets mutated to
+`(-3)` etc.
 
-Anything Hoogle returns for the hole's type, filtered to names the source
-file's imports actually expose. Constraint stripping (e.g. fall back from
-`Enum a => a -> a` to `a -> a`) is bounded by a manual blacklist so
-GHC.Base's `lazy`, `inline`, `asTypeOf` don't leak in.
+### Identifiers
+
+Five candidate sources, ordered roughly by precedence inside `pickId`:
+
+1. **Hoogle** exact-type query (network call, configurable via
+   `--hoogle-url`).
+2. **Static registry** — manual peer groups for shapes Hoogle's
+   ranking buries (`Bool -> Bool -> Bool` → `&& / ||`, `Ord a =>
+   a -> a -> a` → `min / max`, traversal-family swaps,
+   `Num a => a -> a -> a` → `+ / - / *`, `Integral` → `div / mod /
+   quot / rem`, Enum's `succ / pred`, etc.).
+3. **Module-local FunBinds** — every top-level binding in the
+   current source, indexed by rendered type-key. Self-references
+   are excluded.
+4. **Nullary ADT siblings** — for an identifier that is a
+   nullary data constructor, the other nullary constructors of the
+   same parent type (resolved via the rich compile's
+   `HscEnv` + `TcGblEnv` so home-module types work).
+5. **Project-wide HIE walk** — every `.hie` under `dist-newstyle`
+   for the home package and every package in its `build-depends`,
+   restricted to library components. By default only candidates
+   whose module is already imported by the source survive
+   filtering; `--auto-import` widens this with import-line
+   injection.
+
+Across all sources, candidates flow through one merged pipeline
+(`dedupByName`, operator/word style match via `sameClass`, the
+section-`-` parsing guard) before one is picked at random.
 
 ### Structural expression rewrites
 
 | Source | Mutated | Origin |
 |---|---|---|
-| `head xs` | `last xs` | Hoogle (`:: [a] -> a`) |
-| `x + 1` | `x * 1`, `x - 1` | Hoogle (`Num a => a -> a -> a`) |
+| `head xs` | `last xs` | Hoogle / registry (`:: [a] -> a`) |
+| `x + 1` | `x * 1`, `x - 1` | Registry (`Num a => a -> a -> a`) |
 | `5` | `(-9)`, `12` | QuickCheck `arbitrary @Int` |
-| `Just n` | `Nothing`, `pure n`, `return n` | Expression rewrite + registry |
-| `Nothing :: Maybe Int` | `Just 0` | Expression rewrite with use-site type |
+| `Just n` | `Nothing` | JustApp |
+| `Nothing :: Maybe Int` | `(Just 0)` | NothingExpr + registry `defaultValueFor` |
+| `Nothing :: Maybe Custom` | (no mutation) | NothingExpr refuses to fire when the registry has no sample for the inner type. We never fall back to `Just undefined`. |
 | `not x` | `x` | NotDrop |
-| `-x` (NegApp) | `x` | NegateDrop |
+| `-x` (NegApp) / `negate x` | `x` | NegateDrop |
 | `x + 0`, `x - 0`, `x * 1` | `x` | ArithIdentity |
 | `(a, b)` | `(b, a)` | TupleSwap (homogeneous tuples only) |
-| `[a, b, c]` | `[b, c]` | ListElementDrop |
+| `[a, b, c]` | `[b, c]` | ListElementDrop (always drops the first element) |
 | `[a..b]` | `[a..(b + 1)]` | ArithSeqNudge |
 | `a && b` | `a \|\| b` | Registry-injected operator |
 | `a == b`, `a /= b` | swap | Registry-injected |
@@ -357,30 +417,68 @@ GHC.Base's `lazy`, `inline`, `asTypeOf` don't leak in.
 | `fromIntegral x` | `x` | FromIntegralDrop (only when source and target type are identical) |
 | `seq x y` | `y` | SeqDrop |
 | `!x` pattern | `x` pattern | BangDrop |
+| `a >> b`, `a *> b` | `b` | AndThenDrop |
+| `do { x; y; z }` (BodyStmt) | `do { y; z }` | DoStmtDrop |
+| `mapM_ f xs`, `traverse_ f xs`, `sequence_ xs` (full arity) | `pure ()` | ActionDrop |
 | `r { fA = x, fB = y }` | `r { fA = y, fB = x }` | RecordFieldSwap (same-type fields) |
+| `\x -> x` | `id` (requires Prelude visible) | LambdaToId |
+| `case e of A -> a; B -> b; …` | swap two arms | CaseArmSwap |
 | local `x` used as value | any in-scope same-typed name | LocalIdHole (scalar-variable replacement) |
-| `if c then a else b` | `if not (c) then b else a` | IfFlip |
-| `\x -> f x` | `f` | LambdaEtaReduce |
+| `\x -> f x` (f doesn't mention x elsewhere) | `f` | LambdaEtaReduce |
 | `let x = e in body[x]` | `body` with `x` replaced by `(e)` | LetInline (single-use binding) |
 | `case Just e of Just v -> body; _ -> _` | `let v = e in body` | CaseKnownConCollapse (`Just`-shaped scrutinee) |
+| `OK` (where `data Status = OK \| Err \| …`) | `Err` etc. | Nullary ADT sibling swap (via HscEnv) |
+| Same-module identifier `foo :: T` | another binding `bar :: T` from the module | Module-local same-type candidate |
+| Cross-module identifier `foo :: T` | `Mod.bar :: T` from another module in the project | Project-HIE candidate (in-scope only by default; cross-module via `--auto-import`) |
+
+Note: NamedFieldPuns are detected (`HsFieldBind`/`HsRecField`
+annotations) and skipped during hole classification — neither
+IdHole nor LocalIdHole emit for record-pun-position identifiers,
+since a swap there would change the field name without changing
+the value (or vice versa).
 
 ## Type-safety invariant
 
 Every mutation typechecks. Matchers carry per-pattern guards:
 
 - `TupleSwap` only fires for homogeneous tuples.
-- `RecordFieldSwap` only swaps same-typed field values.
-- `LocalIdHole` only offers same-typed peers (constraints included in the
-  key).
+- `RecordFieldSwap` only swaps same-typed field values; record-pun
+  positions are skipped entirely.
+- `LocalIdHole` only offers same-typed peers (constraints included in
+  the key).
 - `FromIntegralDrop` only fires when the conversion is a no-op.
-- `Nothing → Just …` only fires when a concrete inner type has a
-  registered sample value — no `Just undefined` fallback.
+- `Nothing → Just …` only fires when (a) the inner type is concrete
+  (`firstMaybeInnerType` filters out free type variables) AND (b) the
+  registry has a sample value for that inner type
+  (`defaultValueFor'`). User-defined types without a registered
+  sample skip the mutation entirely; we never fall back to
+  `Just undefined`.
+- IdHole swaps: candidates are filtered by exact `renderTypeKey`
+  equality; operator-vs-word style is enforced by `sameClass`; the
+  section-`-` filter prevents `(- 1)` parsing as negation rather
+  than subtraction.
+- `--auto-import` candidates: filtered to **library components** of
+  packages in the source's `build-depends`, so the injected
+  `import qualified Mod` line resolves at GHC.
 
-Mutations never emit `undefined` or any other Haskell bottom; every mutant
-is meant to be evaluable end-to-end, not merely typecheckable. The
-invariant is exercised by `cabal test`'s "every mutation typechecks" case,
-which runs N=20 mutations per fixture under `MODE=typecheck` and fails if
+See `COMPILE_SAFETY_AUDIT.md` for the per-path argument. The invariant
+is exercised by `cabal test`'s "every mutation typechecks" case, which
+runs N=20 mutations per fixture under `MODE=typecheck` and fails if
 any output doesn't compile under `ghc -fno-code`.
+
+### Compile-error robustness
+
+When GHC rejects the source itself, hie-fuzz still tries to produce
+mutations:
+
+- **`-fdefer-type-errors` retry.** The shell-out compile path detects
+  type-error stderr signatures and reruns with `-fdefer-type-errors`
+  / `-fdefer-typed-holes`. The GHC-API path passes those flags
+  unconditionally so even a marginally type-erroneous module yields
+  a usable HIE.
+- **Sweep summary.** `TOTALS:` includes `skipped-files=N` for files
+  hie-fuzz couldn't compile at all, plus per-file `hie-fuzz [sweep]:
+  skipping <path>: <reason>` lines on stderr.
 
 ## Errors
 
@@ -451,6 +549,14 @@ for fixture authoring conventions.
   doing so could break a downstream reference to `x`. Intentional, but it
   reduces sweep coverage for monadic code.
 
+- **`--auto-import` may still produce a GHC-rejected mutation in two
+  narrow cases**, both surfaced as clear errors at typecheck time:
+  cyclic import (if the candidate's module transitively imports the
+  current module) and sub-library candidates that aren't reachable
+  through plain `package-name` syntax. See
+  `COMPILE_SAFETY_AUDIT.md` for the full audit.
+
+
 ## Roadmap
 
 Most of the original roadmap shipped - see the change log below. Nothing
@@ -459,6 +565,64 @@ material remains; further work would be in the "would be nice" category
 
 ### Recently shipped
 
+- ✅ **Project-wide HIE candidate source.** A new fifth source for
+      `pickId`: every `.hie` under `dist-newstyle` for the home
+      package and packages in `build-depends` (library components
+      only) is indexed by type-key. Filters at package, component,
+      and operator level prevent compile-broken mutations. Optional
+      `--auto-import` injects `import qualified Mod` for
+      cross-module candidates.
+- ✅ **Module-local FunBind candidate source.** Same-type top-level
+      bindings in the current module are now offered as candidates.
+      Drove the largest single coverage improvement on hydra-tx
+      (39 → 29 no-mutation functions; −26%).
+- ✅ **Nullary ADT sibling swap.** Same-module and external data
+      constructors are looked up via HscEnv/TcGblEnv and offered as
+      candidates when the original is a nullary constructor of an
+      enum-like ADT.
+- ✅ **Polymorphic-aware literals.** A bare `42` under a
+      `Num a => a -> a` signature now mutates via the Int-backed
+      registry spec. `Fractional` / `IsString` mapped likewise.
+- ✅ **Wider literal registry.** Added `Word`, `Word8/16/32/64`,
+      `Int8/16/32/64`, `Float`, `Natural`, `Text`, `ByteString`
+      specs. Text/ByteString are guarded by an `OverloadedStrings`
+      detection so we don't emit `String`-shaped splices when the
+      extension isn't enabled.
+- ✅ **Type-key canonicalisation.** GHC's tidied HIE rendering
+      emits `Unit` and `Tuple2 a b` where users write `()` and
+      `(a, b)`. The renderer now canonicalises so registry lookups
+      hit.
+- ✅ **NamedFieldPuns guard.** Hole classification refuses
+      record-pun-position identifiers (`{ headId, count }`) for
+      both IdHole and LocalIdHole; the previous behaviour
+      produced syntactically-invalid `{ Mod.testHeadId, count }`
+      splices.
+- ✅ **Defer-type-errors retry + sweep skip summary.** The compile
+      path retries with `-fdefer-type-errors` on detected type
+      errors so marginal-correctness files yield mutations for
+      their valid functions. The sweep summary line reports
+      `skipped-files=N (total-files=N)` so silent skips are
+      visible.
+- ✅ **Auto-import injection.** Behind `--auto-import`. Cross-module
+      project-HIE candidates get a `Mod.name` splice plus an
+      `import qualified Mod` line at the end of the import block
+      (computed via `findImportInsertOffset`). Off by default;
+      every mutation otherwise stays a local edit.
+- ✅ **`--out-dir DIR` sweep output.** Each unique mutation is
+      written to `<DIR>/<Module>.<fn>.diff`, numbered for multiple
+      mutations per function. CWD-relative diff labels so the
+      patches apply via `patch -p1` from where `hie-fuzz` was
+      invoked.
+- ✅ **IfFlip removed.** The `if c then a else b` → `if not (c)
+      then b else a` rewrite was found to be low-value in
+      practice; deleted along with its fixture and golden.
+- ✅ **`-Wno-unused-packages` suppression.** Real cabal projects
+      list many packages in `build-depends`; our internal compile
+      doesn't always use them, which generated GHC-42258 warnings
+      that leaked into the user's terminal. Suppressed at every
+      internal GHC invocation. Placed *after* the project's
+      cabal `ghc-options` (last-flag-wins) so the project's own
+      `-Wall -Wunused-packages` can't re-enable.
 - ✅ **TcM-driven `Nothing` inference.** When the HIE ancestor walk and
       the local-binder fallback both bail, the matcher now consults the
       typechecked AST (`tcg_binds`) for the use-site solved type — so

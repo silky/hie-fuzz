@@ -6,14 +6,19 @@ module HieFuzz.Registry
   ( ValueSpec(..)
   , Mode(..)
   , lookupSpec
+  , lookupSpec'
   , generateValue
   , defaultValueFor
+  , defaultValueFor'
   ) where
 
 import qualified Data.ByteString.Char8 as BSC
 import Data.ByteString (ByteString)
+import Data.Int (Int8, Int16, Int32, Int64)
 import qualified Data.Text as T
 import Data.Text (Text)
+import Data.Word (Word8, Word16, Word32, Word64)
+import Numeric.Natural (Natural)
 import System.Random (StdGen, random)
 import Test.QuickCheck (Arbitrary, Gen, arbitrary, shrink, elements, listOf)
 import Test.QuickCheck.Gen (unGen)
@@ -49,25 +54,130 @@ defaultValueFor :: Text -> Maybe ByteString
 defaultValueFor key = case T.unpack key of
   "Int"      -> Just "0"
   "Integer"  -> Just "0"
+  "Word"     -> Just "0"
+  "Word8"    -> Just "0"
+  "Word16"   -> Just "0"
+  "Word32"   -> Just "0"
+  "Word64"   -> Just "0"
+  "Int8"     -> Just "0"
+  "Int16"    -> Just "0"
+  "Int32"    -> Just "0"
+  "Int64"    -> Just "0"
+  "Natural"  -> Just "0"
   "Double"   -> Just "0.0"
+  "Float"    -> Just "0.0"
   "Bool"     -> Just "False"
   "Char"     -> Just "' '"
   "String"   -> Just "\"\""
   "[Char]"   -> Just "\"\""
+  "Text"     -> Just "\"\""
+  "ByteString" -> Just "\"\""
   "[Int]"    -> Just "[]"
   "[Bool]"   -> Just "[]"
   "[String]" -> Just "[]"
   _          -> Nothing
 
+-- | `lookupSpec` but with a polymorphic-class fallback when the type
+-- is a single type-variable under a recognised constraint
+-- (`Num a => a`, `Fractional a => a`, `IsString a => a`, …). These
+-- holes are common in Haskell — bare literals under polymorphic
+-- signatures — and previously went dead because the registry only
+-- keyed on concrete type names.
+lookupSpec' :: Text -> Maybe ValueSpec
+lookupSpec' key = case lookupSpec key of
+  Just s  -> Just s
+  Nothing -> polymorphicFallbackSpec key
+
+-- | Like `defaultValueFor`, with the same polymorphic-class fallback
+-- as `lookupSpec'`.
+defaultValueFor' :: Text -> Maybe ByteString
+defaultValueFor' key = case defaultValueFor key of
+  Just v  -> Just v
+  Nothing -> polymorphicFallbackKey key >>= defaultValueFor
+
+-- | If the rendered type is a single type-variable constrained by one
+-- of the recognised classes, map it to the concrete type whose spec
+-- we'll use as a source of values. `Num a => a` → `Int`, etc.
+--
+-- The check is deliberately syntactic: it inspects the rendered text
+-- rather than the structured HieType, because we run after canonicalisation.
+polymorphicFallbackKey :: Text -> Maybe Text
+polymorphicFallbackKey key =
+  let s = T.strip key
+  in case T.splitOn " => " s of
+       [ctx, body]
+         | isSingleTypeVar body
+         , Just concrete <- lookupClassConstraint ctx body -> Just concrete
+       _ -> Nothing
+
+polymorphicFallbackSpec :: Text -> Maybe ValueSpec
+polymorphicFallbackSpec key = polymorphicFallbackKey key >>= lookupSpec
+
+-- | A "single type var" is a body like `a`, `b`, …, `a1`. We accept
+-- single-letter names possibly followed by digits (matching the
+-- tidier in `Type.hs`).
+isSingleTypeVar :: Text -> Bool
+isSingleTypeVar t = case T.unpack (T.strip t) of
+  (c:rest) | c >= 'a' && c <= 'z', all isDigit rest -> True
+  _                                                  -> False
+  where
+    isDigit ch = ch >= '0' && ch <= '9'
+
+-- | Given a (possibly tuple) constraint context like `Num a` or
+-- `(Num a, Show a)`, and the body's variable name, return the concrete
+-- type we should sample from.
+--
+-- Class precedence when multiple apply: numeric beats string beats
+-- generic. `Fractional` / `Floating` → Double; `Integral` / `Num` → Int;
+-- `IsString` → String. We only honour constraints that apply to the
+-- body's variable — `Num a => b -> a` (rare but valid) still gets `a`'s
+-- constraint enforced.
+lookupClassConstraint :: Text -> Text -> Maybe Text
+lookupClassConstraint ctxRaw body =
+  let v        = T.strip body
+      ctxBody  = T.dropAround (\c -> c == '(' || c == ')') (T.strip ctxRaw)
+      ctxItems = map T.strip (T.splitOn "," ctxBody)
+      classes  = [ cls
+                 | item <- ctxItems
+                 , let ws = T.words item
+                 , length ws >= 2
+                 , last ws == v
+                 , let cls = T.unwords (init ws)
+                 ]
+  in pickClass classes
+
+pickClass :: [Text] -> Maybe Text
+pickClass cs
+  | any (`elem` cs) ["Fractional", "Floating", "RealFloat", "RealFrac"] = Just "Double"
+  | any (`elem` cs) ["Integral", "Num", "Real", "Bounded", "Enum"]     = Just "Int"
+  | "IsString" `elem` cs                                                = Just "String"
+  | otherwise                                                           = Nothing
+
 lookupSpec :: Text -> Maybe ValueSpec
 lookupSpec key = case T.unpack key of
   "Int"      -> Just intSpec
   "Integer"  -> Just integerSpec
+  "Word"     -> Just wordSpec
+  "Word8"    -> Just word8Spec
+  "Word16"   -> Just word16Spec
+  "Word32"   -> Just word32Spec
+  "Word64"   -> Just word64Spec
+  "Int8"     -> Just int8Spec
+  "Int16"    -> Just int16Spec
+  "Int32"    -> Just int32Spec
+  "Int64"    -> Just int64Spec
+  "Natural"  -> Just naturalSpec
   "Double"   -> Just doubleSpec
+  "Float"    -> Just floatSpec
   "Bool"     -> Just boolSpec
   "Char"     -> Just charSpec
   "String"   -> Just stringSpec
   "[Char]"   -> Just stringSpec
+  -- Text and ByteString accept string-literal syntax under
+  -- `OverloadedStrings`; falling back to a quoted string here works
+  -- whenever that extension is enabled (which most real projects do).
+  "Text"     -> Just stringSpec
+  "ByteString" -> Just stringSpec
   "[Int]"    -> Just intListSpec
   "[Bool]"   -> Just boolListSpec
   "[String]" -> Just stringListSpec
@@ -107,16 +217,40 @@ readMaybe s = case reads s of
 
 intSpec, integerSpec, doubleSpec, boolSpec, charSpec, stringSpec :: ValueSpec
 intListSpec, boolListSpec, stringListSpec :: ValueSpec
+floatSpec, wordSpec, naturalSpec :: ValueSpec
+word8Spec, word16Spec, word32Spec, word64Spec :: ValueSpec
+int8Spec, int16Spec, int32Spec, int64Spec :: ValueSpec
 
 intSpec        = genericSpec @Int        20
 integerSpec    = genericSpec @Integer    20
 doubleSpec     = genericSpec @Double     5
+floatSpec      = genericSpec @Float      5
 boolSpec       = genericSpec @Bool       0
 charSpec       = printableCharSpec
 stringSpec     = printableStringSpec
 intListSpec    = genericSpec @[Int]      4
 boolListSpec   = genericSpec @[Bool]     4
 stringListSpec = genericSpec @[String]   3
+wordSpec       = genericSpec @Word       20
+word8Spec      = genericSpec @Word8       8
+word16Spec     = genericSpec @Word16     16
+word32Spec     = genericSpec @Word32     20
+word64Spec     = genericSpec @Word64     20
+int8Spec       = genericSpec @Int8        8
+int16Spec      = genericSpec @Int16      16
+int32Spec      = genericSpec @Int32      20
+int64Spec      = genericSpec @Int64      20
+-- `Natural` has no `Arbitrary` instance in QuickCheck. Build one via
+-- `Word`'s instance and `fromIntegral` so we never produce a negative
+-- candidate (which wouldn't typecheck against `Natural` anyway).
+naturalSpec = ValueSpec
+  { genFresh = \gen ->
+      let w = runGen 20 (arbitrary :: Gen Word) gen
+      in renderShow (fromIntegral w :: Natural)
+  , shrinkOf = \src -> case readMaybe (BSC.unpack src) of
+      Just (x :: Natural) -> map renderShow (shrink (fromIntegral x :: Word))
+      Nothing             -> []
+  }
 
 -- QC's default `arbitrary @String` happily produces strings with NULs,
 -- escape sequences, and codepoints like `\1086245`. They typecheck but are

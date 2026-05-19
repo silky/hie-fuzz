@@ -2,6 +2,7 @@ imports in scope: ["Control.Applicative","Control.Monad","Data.Bool","Data.Char"
 
 function span: SrcSpanOneLine "tests/T17_NothingPolymorphic.hs" 20 1 22
 
-holes (2):
+holes (3):
+  Id  T17_NothingPolymorphic.Box  ::  Maybe a -> Box a
   Expr NothingExpr "Int"  ::  
   Id  GHC.Internal.Maybe.Nothing  ::  Maybe a

@@ -54,8 +54,9 @@ import GHC.Unit.Module (moduleNameString, moduleName)
 import HieFuzz
   ( Config(..), Mode(..), MutateError(..)
   , defaultConfig, mutateFile
-  , Prepared, prepareForMutation, preparedFunctionNames
-  , preparedHoleCount, preparedModuleName, mutatePrepared )
+  , Prepared, prepareForMutationWith, preparedFunctionNames
+  , preparedHoleCount, preparedModuleName, mutatePrepared
+  , ProjectCandidates, emptyProjectCandidates, buildProjectCandidates )
 import HieFuzz.Driver
   (compileToHie, SessionConfig(..), defaultSessionConfig
   , DriverError(..))
@@ -137,12 +138,18 @@ data Args = Args
     -- for the 2nd, 3rd… mutations) instead of dumping them to
     -- stdout. Only meaningful with `--sweep`; rejected at startup
     -- otherwise. Implies `--diff` semantics; `--compact` is rejected.
+  , aAutoImport :: !Bool
+    -- ^ `--auto-import`: allow project-HIE candidates from modules
+    -- the source doesn't currently import. The mutation patch will
+    -- inject an `import qualified <Mod>` line and splice as
+    -- `<Mod>.<name>`. Off by default — keeps every mutation a local
+    -- edit unless the user opts in.
   }
 
 parseArgs :: [String] -> Maybe Args
 parseArgs = go emptyArgs []
   where
-    emptyArgs = Args "" "" Nothing Nothing Nothing Nothing [] [] 1 Nothing 5 Nothing Nothing Nothing
+    emptyArgs = Args "" "" Nothing Nothing Nothing Nothing [] [] 1 Nothing 5 Nothing Nothing Nothing False
     go a pos [] = build a (reverse pos)
     go a pos ("--seed":n:rest)        | Just s <- readMaybe n =
       go a { aSeed = Just s } pos rest
@@ -160,6 +167,7 @@ parseArgs = go emptyArgs []
     go a pos ("--compact":rest)       = go a { aDiff = Just False } pos rest
     go a pos ("--hoogle-url":u:rest)  = go a { aHoogleUrl = Just u } pos rest
     go a pos ("--out-dir":d:rest)     = go a { aOutDir    = Just d } pos rest
+    go a pos ("--auto-import":rest)   = go a { aAutoImport = True } pos rest
     go a pos (x:rest)                 = go a (x:pos) rest
     build a pos = case (aSweep a, pos) of
       (Just _,  [])             -> Just a
@@ -196,6 +204,12 @@ usage = hPutStrLn stderr $ unlines
   , "                     <DIR>/<Module>.<fn>.diff (numbered .2.diff,"
   , "                     .3.diff... when a function has multiple"
   , "                     mutations); implies --diff."
+  , "  --auto-import      allow mutations that add a new"
+  , "                     `import qualified Mod` line when picking a"
+  , "                     project-HIE candidate from a module the"
+  , "                     source doesn't already import. Off by default"
+  , "                     because mutations then touch the import block,"
+  , "                     not just the function body."
   ]
 
 -- | Compile INPUT.hs (with the same default + cabal-fallback logic the
@@ -239,6 +253,7 @@ defaultArgs src = Args
   , aDiff        = Nothing
   , aHoogleUrl   = Nothing
   , aOutDir      = Nothing
+  , aAutoImport  = False
   }
 
 -- | `--sweep DIR`: walk DIR for `.hs` files; for each, enumerate top-level
@@ -255,17 +270,156 @@ runSweep root0 args hoogleUrl = do
     Just dir -> createDirectoryIfMissing True dir
     Nothing  -> pure ()
   files <- walkHaskellFiles root
+  -- Build the project-wide HIE-derived candidate index once at
+  -- sweep start. The HIE walk loads every `*.hie` under
+  -- `dist-newstyle` (or the explicit `--cabal DIR`). For projects
+  -- with hundreds of modules this takes a few seconds; amortised
+  -- across the sweep, the cost is negligible.
+  projCands <- resolveProjectCandidates args
   let baseGen = mkStdGen (fromMaybe 0 (aSeed args))
-  (_, totalMuts, totalNoMut) <-
-    foldM (step root) (baseGen, 0 :: Int, 0 :: Int) files
+  (_, totalMuts, totalNoMut, totalSkipped) <-
+    foldM (step root projCands) (baseGen, 0 :: Int, 0 :: Int, 0 :: Int) files
   putStrLn ""
   putStrLn $ "TOTALS: mutations=" <> show totalMuts
           <> " no-mutation-funcs=" <> show totalNoMut
+          <> " skipped-files=" <> show totalSkipped
+          <> " (total-files=" <> show (length files) <> ")"
   where
-    step root (gen, mutAcc, noMutAcc) path = do
+    step root projCands (gen, mutAcc, noMutAcc, skipAcc) path = do
       let (gFile, gNext) = split gen
-      (m, nm) <- sweepFile args hoogleUrl root path gFile
-      pure (gNext, mutAcc + m, noMutAcc + nm)
+      (m, nm, sk) <- sweepFile args projCands hoogleUrl root path gFile
+      pure (gNext, mutAcc + m, noMutAcc + nm, skipAcc + sk)
+
+-- | Walk `<dir>/dist-newstyle` for `.hie` files and build the
+-- project-wide candidate index. `dir` is the explicit `--cabal DIR`
+-- when present, else the auto-detected cabal root for the source
+-- (falling back to the current working dir).
+resolveProjectCandidates :: Args -> IO ProjectCandidates
+resolveProjectCandidates args = do
+  mRoot <- case aCabalDir args of
+    Just d  -> pure (Just d)
+    Nothing -> case aSweep args of
+      Just dir -> findCabalRoot dir
+      Nothing  -> pure Nothing
+  case mRoot of
+    Nothing  -> pure emptyProjectCandidates
+    Just dir -> do
+      let dist = dir </> "dist-newstyle"
+      -- Discover the home package of the sweep root (or `--cabal DIR`)
+      -- and its declared `build-depends`. Any HIE file under
+      -- dist-newstyle that belongs to a package NOT in that set is
+      -- skipped: auto-importing such a module would emit
+      -- `Could not find module 'Mod'` from GHC because the source's
+      -- home package doesn't actually depend on it.
+      allowedPkgs <- resolveAllowedPackages args dir
+      hPutStrLn stderr ("hie-fuzz: indexing project HIE files under " <> dist
+                     <> " (" <> show (Set.size allowedPkgs) <> " allowed packages)...")
+      -- Library-component-only filter: cabal lays out the dist tree as
+      --   <pkg>-<ver>/build/...                <- library
+      --   <pkg>-<ver>/t/<test>/build/...      <- test-suite
+      --   <pkg>-<ver>/x/<exe>/build/...       <- executable
+      --   <pkg>-<ver>/l/<sublib>/build/...    <- sub-library
+      -- We only auto-import from the library component because the
+      -- other components either aren't reachable from another
+      -- package's library at all (test-suites, executables) or
+      -- require special `<pkg>:<sublib>` build-depends syntax that
+      -- our naive `targetBuildDepends` parse doesn't catch
+      -- (sub-libraries). Tighter than strictly necessary, but a
+      -- mutation that fails to compile because of an unimportable
+      -- test-suite module is the kind of false positive we're trying
+      -- to eliminate here.
+      let keep = if Set.null allowedPkgs
+                   then const True   -- couldn't determine deps; trust everything
+                   else \p -> isLibraryComponent p
+                          && case packageOfHiePath p of
+                               Just pkg -> pkg `Set.member` allowedPkgs
+                               Nothing  -> True
+      cands <- buildProjectCandidates keep dist
+      hPutStrLn stderr "hie-fuzz: project-HIE index ready."
+      pure cands
+
+-- | Compute the set of package names whose HIE files are safe to
+-- auto-import: the source's home package plus everything in its
+-- `build-depends`. Returns an empty set when the cabal file can't be
+-- located or parsed; callers treat empty-set as "no filter, allow all".
+resolveAllowedPackages :: Args -> FilePath -> IO (Set String)
+resolveAllowedPackages args fallbackRoot = do
+  -- The probe is either:
+  --   - explicit `aSource`: walk up from its directory to find the
+  --     nearest enclosing `*.cabal` (its home package).
+  --   - `--sweep DIR`: walk up from DIR itself. Multi-package cabal
+  --     projects put each component's `*.cabal` in a subdirectory of
+  --     the project root, so we must start from the sweep dir, not
+  --     the project root.
+  --   - neither: fall back to the project root.
+  absProbe <- makeAbsolute $ case aSource args of
+    "" -> case aSweep args of
+            Just d  -> d
+            Nothing -> fallbackRoot
+    s  -> s
+  let probeDir = case aSource args of
+        "" -> absProbe
+        _  -> takeDirectory absProbe
+  mCabal <- findPackageCabal probeDir
+  case mCabal of
+    Nothing    -> pure Set.empty
+    Just cabal -> do
+#if MIN_VERSION_Cabal(3,14,0)
+      r <- try (readGenericPackageDescription Verbosity.silent Nothing
+                  (makeSymbolicPath cabal))
+#else
+      r <- try (readGenericPackageDescription Verbosity.silent cabal)
+#endif
+      case (r :: Either SomeException Cabal.GenericPackageDescription) of
+        Left _    -> pure Set.empty
+        Right gpd ->
+          let homePkg = Cabal.unPackageName (Cabal.pkgName (Cabal.package (Cabal.packageDescription gpd)))
+              deps    = nub
+                        [ Cabal.unPackageName (Cabal.depPkgName d)
+                        | bi <- allBuildInfos gpd
+                        , d  <- Cabal.targetBuildDepends bi
+                        ]
+          in pure (Set.fromList (homePkg : deps))
+
+-- | Extract the package name from a `dist-newstyle/build/<arch>/<ghc>/<pkg>-<ver>/...`
+-- path. Returns the bare `<pkg>` (the version suffix is stripped).
+-- Returns `Nothing` for paths that don't conform to that shape.
+packageOfHiePath :: FilePath -> Maybe String
+packageOfHiePath path =
+  case break (== "dist-newstyle") (segments path) of
+    (_, _ : _build : _arch : _ghc : pkgVer : _) -> Just (stripVersion pkgVer)
+    _                                            -> Nothing
+
+-- | A `dist-newstyle/build/<arch>/<ghc>/<pkg>-<ver>/<component>/...`
+-- path is a library iff `<component>` is `build`. Sub-library, test,
+-- executable, and benchmark components live under `l/`, `t/`, `x/`,
+-- and `b/` instead.
+isLibraryComponent :: FilePath -> Bool
+isLibraryComponent path =
+  case break (== "dist-newstyle") (segments path) of
+    (_, _ : _build : _arch : _ghc : _pkgVer : "build" : _) -> True
+    _                                                       -> False
+
+-- Shared helpers for the two dist-newstyle path predicates above.
+segments :: FilePath -> [String]
+segments []  = []
+segments xs  = case break (== '/') xs of
+                 (a, [])     -> [a | not (null a)]
+                 (a, _:rest) -> (if null a then [] else [a]) ++ segments rest
+
+-- "hydra-tx-2.1.0" -> "hydra-tx". The trailing "-<digits/dots>" is the
+-- cabal version; preceding hyphens are part of the package name.
+stripVersion :: String -> String
+stripVersion s = case reverse (splitOnChar '-' s) of
+  (v:rest) | isVersion v, not (null rest) ->
+               intercalateStr "-" (reverse rest)
+  _ -> s
+  where
+    isVersion str = not (null str) && all (\c -> c == '.' || (c >= '0' && c <= '9')) str
+    splitOnChar ch str = case break (== ch) str of
+      (a, [])       -> [a]
+      (a, _:rest')  -> a : splitOnChar ch rest'
+    intercalateStr sep = foldr1 (\a b -> a ++ sep ++ b)
 
 -- | Process one source file: probe whether it compiles, list its
 -- top-level functions, and run `aPerFunction` mutations per function.
@@ -274,8 +428,11 @@ runSweep root0 args hoogleUrl = do
 -- The file is compiled exactly once via `prepareForMutation` and the
 -- result is reused across all functions and all mutation attempts on
 -- this file — see the R1 roadmap item.
-sweepFile :: Args -> String -> FilePath -> FilePath -> StdGen -> IO (Int, Int)
-sweepFile args hoogleUrl root path gen0 = do
+-- | Returns `(mutations, no-mutation-funcs, skipped)`. `skipped` is 1
+-- when the file couldn't be compiled or prepared (and thus no
+-- mutations were attempted at all), else 0.
+sweepFile :: Args -> ProjectCandidates -> String -> FilePath -> FilePath -> StdGen -> IO (Int, Int, Int)
+sweepFile args projCands hoogleUrl root path gen0 = do
   mSession <- pickSession (args { aSource = path })
   case mSession of
     Nothing -> do
@@ -285,21 +442,22 @@ sweepFile args hoogleUrl root path gen0 = do
       -- with no clue *why*.
       lastErr <- diagnoseSessionFailure (args { aSource = path })
       hPutStrLn stderr ("hie-fuzz [sweep]: skipping " <> path <> ": " <> lastErr)
-      pure (0, 0)
+      pure (0, 0, 1)
     Just session -> do
-      r <- prepareForMutation session path
+      r <- prepareForMutationWith projCands session path
       case r of
         Left e -> do
           hPutStrLn stderr ("hie-fuzz [sweep]: skipping " <> path <> ": " <> renderMutateError e)
-          pure (0, 0)
+          pure (0, 0, 1)
         Right prep -> do
           let funcs = preparedFunctionNames prep
           if null funcs
-            then pure (0, 0)
+            then pure (0, 0, 0)
             else do
               putStrLn (sectionHeader root path)
               orig <- BS.readFile path
-              foldFunc orig session prep gen0 funcs (0, 0)
+              (m, nm) <- foldFunc orig session prep gen0 funcs (0, 0)
+              pure (m, nm, 0)
   where
     foldFunc _    _   _    _   []     acc = pure acc
     foldFunc orig ses prep gen (f:fs) (m, nm) = do
@@ -376,8 +534,9 @@ sweepFunc
   -> String -> StdGen -> IO (Int, Int)
 sweepFunc args hoogleUrl orig session prep srcPath fn gen0 = do
   let cfg = (defaultConfig fn)
-        { cfgHoogleUrl = hoogleUrl
-        , cfgSession   = session
+        { cfgHoogleUrl  = hoogleUrl
+        , cfgSession    = session
+        , cfgAutoImport = aAutoImport args
         }
   report <- collectDiffs cfg orig prep (aPerFunction args) gen0
   let diffs = frUniqueDiffs report
@@ -400,8 +559,8 @@ sweepFunc args hoogleUrl orig session prep srcPath fn gen0 = do
       -- the `a/`, leaving an invocation-relative path that resolves
       -- directly. Falls back to a leading-slash-stripped absolute
       -- path when the source is outside the CWD.
-      cwd <- getCurrentDirectory
-      let labelPath = case makeRelative cwd srcPath of
+      curDir <- getCurrentDirectory
+      let labelPath = case makeRelative curDir srcPath of
             ('/':rest) -> rest
             rel        -> rel
           summary = "(holes=" <> show (frTotalHoles report)
@@ -596,10 +755,11 @@ run args mode hoogleUrl = do
       mOut = aOutput args
   session <- resolveSession args
   let mkCfg s = (defaultConfig fn)
-        { cfgMode      = mode
-        , cfgHoogleUrl = hoogleUrl
-        , cfgOnlyHole  = aHole args
-        , cfgSession   = s
+        { cfgMode       = mode
+        , cfgHoogleUrl  = hoogleUrl
+        , cfgOnlyHole   = aHole args
+        , cfgSession    = s
+        , cfgAutoImport = aAutoImport args
         }
   gen <- initialGen (aSeed args)
   -- Chain mode: re-invoke mutateFile N times, feeding each iteration's

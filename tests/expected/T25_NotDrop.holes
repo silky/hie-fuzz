@@ -2,8 +2,7 @@ imports in scope: ["Control.Applicative","Control.Monad","Data.Bool","Data.Char"
 
 function span: SrcSpanOneLine "tests/T25_NotDrop.hs" 13 1 52
 
-holes (7):
-  Expr IfFlip SrcSpanOneLine "tests/T25_NotDrop.hs" 13 17 28 SrcSpanOneLine "tests/T25_NotDrop.hs" 13 34 41 SrcSpanOneLine "tests/T25_NotDrop.hs" 13 47 52  ::  
+holes (6):
   Expr NotDrop SrcSpanOneLine "tests/T25_NotDrop.hs" 13 21 28  ::  
   Id  GHC.Classes.not  ::  Bool -> Bool
   Id  GHC.Classes.>  ::  Ord a => a -> a -> Bool

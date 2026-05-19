@@ -1,7 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Main (main) where
 
-import Control.Monad (foldM)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 import qualified Data.Set as Set
@@ -235,8 +234,8 @@ extractDiff a b
 -- some are known to be flaky. They're left to the legacy shell test.
 evalAssertions :: FixtureHeader -> Set (Text, Text) -> [String]
 evalAssertions h diffs =
-  let flatDiffs = [ T.unpack before <> "  =>  " <> T.unpack after
-                  | (before, after) <- Set.toList diffs
+  let flatDiffs = [ T.unpack b <> "  =>  " <> T.unpack a
+                  | (b, a) <- Set.toList diffs
                   ]
       banned  = [ "FORBID appeared: " <> fb
                 | fb <- hForbids h
