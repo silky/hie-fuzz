@@ -1,0 +1,10 @@
+imports in scope: ["Control.Applicative","Control.Monad","Data.Bool","Data.Char","Data.Either","Data.Eq","Data.Foldable","Data.Function","Data.Functor","Data.List","Data.Maybe","Data.Ord","Data.Traversable","Data.Tuple","GHC.Base","GHC.Classes","GHC.Enum","GHC.Internal.Base","GHC.Internal.Classes","GHC.Internal.Data.Bool","GHC.Internal.Data.Either","GHC.Internal.Data.Eq","GHC.Internal.Data.Maybe","GHC.Internal.Data.Ord","GHC.Internal.Enum","GHC.Internal.List","GHC.Internal.Maybe","GHC.Internal.Num","GHC.Internal.Read","GHC.Internal.Real","GHC.Internal.Show","GHC.List","GHC.Num","GHC.Read","GHC.Real","GHC.Show","GHC.Tuple","GHC.Types","Prelude"]
+
+function span: SrcSpanOneLine "tests/T16_IfFlip.hs" 18 1 42
+
+holes (5):
+  Expr IfFlip SrcSpanOneLine "tests/T16_IfFlip.hs" 18 16 21 SrcSpanOneLine "tests/T16_IfFlip.hs" 18 27 32 SrcSpanOneLine "tests/T16_IfFlip.hs" 18 38 42  ::  
+  Id  GHC.Classes.>  ::  Ord a => a -> a -> Bool
+  Lit  ::  Int
+  Lit  ::  String
+  Lit  ::  String

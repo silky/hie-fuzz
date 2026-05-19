@@ -1,0 +1,19 @@
+imports in scope: ["Control.Applicative","Control.Monad","Data.Bool","Data.Char","Data.Either","Data.Eq","Data.Foldable","Data.Function","Data.Functor","Data.List","Data.Maybe","Data.Ord","Data.Traversable","Data.Tuple","GHC.Base","GHC.Classes","GHC.Enum","GHC.Internal.Base","GHC.Internal.Classes","GHC.Internal.Data.Bool","GHC.Internal.Data.Either","GHC.Internal.Data.Eq","GHC.Internal.Data.Maybe","GHC.Internal.Data.Ord","GHC.Internal.Enum","GHC.Internal.List","GHC.Internal.Maybe","GHC.Internal.Num","GHC.Internal.Read","GHC.Internal.Real","GHC.Internal.Show","GHC.List","GHC.Num","GHC.Read","GHC.Real","GHC.Show","GHC.Tuple","GHC.Types","Prelude"]
+
+function span: SrcSpanMultiLine "tests/T15_NegLit.hs" 25 1 30 29
+
+holes (14):
+  Id  GHC.Classes.<  ::  Ord a => a -> a -> Bool
+  Lit  ::  Int
+  Lit  ::  String
+  Id  GHC.Classes.<  ::  Ord a => a -> a -> Bool
+  Lit  ::  Int
+  Lit  ::  String
+  Id  GHC.Classes.>  ::  Ord a => a -> a -> Bool
+  Lit  ::  Int
+  Lit  ::  String
+  Id  GHC.Classes.>  ::  Ord a => a -> a -> Bool
+  Lit  ::  Int
+  Lit  ::  String
+  Id  GHC.Internal.Base.otherwise  ::  Bool
+  Lit  ::  String

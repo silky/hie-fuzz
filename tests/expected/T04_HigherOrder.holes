@@ -1,0 +1,36 @@
+imports in scope: ["Control.Applicative","Control.Monad","Data.Bool","Data.Char","Data.Either","Data.Eq","Data.Foldable","Data.Function","Data.Functor","Data.List","Data.Maybe","Data.Ord","Data.Traversable","Data.Tuple","GHC.Base","GHC.Classes","GHC.Enum","GHC.Internal.Base","GHC.Internal.Classes","GHC.Internal.Data.Bool","GHC.Internal.Data.Either","GHC.Internal.Data.Eq","GHC.Internal.Data.Maybe","GHC.Internal.Data.Ord","GHC.Internal.Enum","GHC.Internal.List","GHC.Internal.Maybe","GHC.Internal.Num","GHC.Internal.Read","GHC.Internal.Real","GHC.Internal.Show","GHC.List","GHC.Num","GHC.Read","GHC.Real","GHC.Show","GHC.Tuple","GHC.Types","Prelude"]
+
+function span: SrcSpanMultiLine "tests/T04_HigherOrder.hs" 17 1 23 31
+
+holes (31):
+  Id  GHC.Internal.Data.Foldable.foldr  ::  Foldable a => (a -> b -> b) -> b -> a a -> b
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Lit  ::  Int
+  Local xs peers=["ys"]  ::  [Int]
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Id  GHC.Internal.Data.Foldable.foldl  ::  Foldable a => (b -> a -> b) -> b -> a a -> b
+  Id  GHC.Internal.Num.*  ::  Num a => a -> a -> a
+  Lit  ::  Int
+  Local ys peers=["xs"]  ::  [Int]
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Id  GHC.Internal.Data.Foldable.sum  ::  Foldable a => Num a => a a -> a
+  Id  GHC.Internal.List.zipWith  ::  (a -> b -> c) -> [a] -> [b] -> [c]
+  Id  GHC.Internal.Num.-  ::  Num a => a -> a -> a
+  Local xs peers=["ys"]  ::  [Int]
+  Local ys peers=["xs"]  ::  [Int]
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Id  GHC.Internal.Data.Foldable.length  ::  Foldable a => a a -> Int
+  Id  GHC.Internal.List.filter  ::  (a -> Bool) -> [a] -> [a]
+  Id  GHC.Internal.Real.even  ::  Integral a => a -> Bool
+  Local xs peers=["ys"]  ::  [Int]
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Id  GHC.Internal.Data.Foldable.length  ::  Foldable a => a a -> Int
+  Id  GHC.Internal.List.filter  ::  (a -> Bool) -> [a] -> [a]
+  Id  GHC.Internal.Real.odd  ::  Integral a => a -> Bool
+  Local ys peers=["xs"]  ::  [Int]
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Id  GHC.Internal.Data.Foldable.maximum  ::  Foldable a => Ord a => a a -> a
+  Id  GHC.Internal.List.scanl  ::  (a -> b -> a) -> a -> [b] -> [a]
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Lit  ::  Int
+  Local xs peers=["ys"]  ::  [Int]

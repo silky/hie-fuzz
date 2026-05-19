@@ -1,0 +1,36 @@
+imports in scope: ["Control.Applicative","Control.Monad","Data.Bool","Data.Char","Data.Either","Data.Eq","Data.Foldable","Data.Function","Data.Functor","Data.List","Data.Maybe","Data.Ord","Data.Traversable","Data.Tuple","GHC.Base","GHC.Classes","GHC.Enum","GHC.Internal.Base","GHC.Internal.Classes","GHC.Internal.Data.Bool","GHC.Internal.Data.Either","GHC.Internal.Data.Eq","GHC.Internal.Data.Maybe","GHC.Internal.Data.Ord","GHC.Internal.Enum","GHC.Internal.List","GHC.Internal.Maybe","GHC.Internal.Num","GHC.Internal.Read","GHC.Internal.Real","GHC.Internal.Show","GHC.List","GHC.Num","GHC.Read","GHC.Real","GHC.Show","GHC.Tuple","GHC.Types","Prelude"]
+
+function span: SrcSpanMultiLine "tests/T06_LetNesting.hs" 19 1 27 23
+
+holes (31):
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Lit  ::  Int
+  Local a peers=["n"]  ::  Int
+  Id  GHC.Internal.Num.*  ::  Num a => a -> a -> a
+  Lit  ::  Int
+  Local c peers=["n"]  ::  Int
+  Id  GHC.Internal.Real.div  ::  Integral a => a -> a -> a
+  Lit  ::  Int
+  Local c peers=["n"]  ::  Int
+  Id  GHC.Internal.Num.-  ::  Num a => a -> a -> a
+  Local d peers=["n"]  ::  Int
+  Id  GHC.Internal.Num.*  ::  Num a => a -> a -> a
+  Lit  ::  Int
+  Local b peers=["n"]  ::  Int
+  Id  GHC.Internal.Real.mod  ::  Integral a => a -> a -> a
+  Lit  ::  Int
+  Id  GHC.Internal.Num.abs  ::  Num a => a -> a
+  Local f peers=["n"]  ::  Int
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Lit  ::  Int
+  Id  GHC.Internal.Enum.succ  ::  Enum a => a -> a
+  Local g peers=["n"]  ::  Int
+  Id  GHC.Internal.Num.-  ::  Num a => a -> a -> a
+  Lit  ::  Int
+  Id  GHC.Classes.max  ::  Ord a => a -> a -> a
+  Local a peers=["n"]  ::  Int
+  Local b peers=["n"]  ::  Int
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Id  GHC.Classes.min  ::  Ord a => a -> a -> a
+  Local e peers=["n"]  ::  Int
+  Lit  ::  Int

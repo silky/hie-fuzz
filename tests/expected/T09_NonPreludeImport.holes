@@ -1,0 +1,29 @@
+imports in scope: ["Control.Applicative","Control.Monad","Data.Bool","Data.Char","Data.Either","Data.Eq","Data.Foldable","Data.Function","Data.Functor","Data.List","Data.Maybe","Data.Ord","Data.Traversable","Data.Tuple","GHC.Base","GHC.Classes","GHC.Enum","GHC.Internal.Base","GHC.Internal.Classes","GHC.Internal.Data.Bool","GHC.Internal.Data.Either","GHC.Internal.Data.Eq","GHC.Internal.Data.Maybe","GHC.Internal.Data.Ord","GHC.Internal.Enum","GHC.Internal.List","GHC.Internal.Maybe","GHC.Internal.Num","GHC.Internal.Read","GHC.Internal.Real","GHC.Internal.Show","GHC.List","GHC.Num","GHC.Read","GHC.Real","GHC.Show","GHC.Tuple","GHC.Types","Prelude"]
+
+function span: SrcSpanMultiLine "tests/T09_NonPreludeImport.hs" 27 1 33 24
+
+holes (24):
+  Id  GHC.Internal.Data.Maybe.fromMaybe  ::  a -> Maybe a -> a
+  Lit  ::  Int
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Id  GHC.Internal.Data.Maybe.maybe  ::  a -> (b -> a) -> Maybe b -> a
+  Lit  ::  Int
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Lit  ::  Int
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Expr IfFlip SrcSpanOneLine "tests/T09_NonPreludeImport.hs" 30 11 20 SrcSpanOneLine "tests/T09_NonPreludeImport.hs" 30 26 28 SrcSpanOneLine "tests/T09_NonPreludeImport.hs" 30 34 36  ::  
+  Id  GHC.Internal.Data.Maybe.isJust  ::  Maybe a -> Bool
+  Lit  ::  Int
+  Lit  ::  Int
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Expr IfFlip SrcSpanOneLine "tests/T09_NonPreludeImport.hs" 31 11 23 SrcSpanOneLine "tests/T09_NonPreludeImport.hs" 31 29 31 SrcSpanOneLine "tests/T09_NonPreludeImport.hs" 31 37 39  ::  
+  Id  GHC.Internal.Data.Maybe.isNothing  ::  Maybe a -> Bool
+  Lit  ::  Int
+  Lit  ::  Int
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Id  GHC.Internal.Data.Foldable.length  ::  Foldable a => a a -> Int
+  Id  GHC.Internal.Data.OldList.nub  ::  Eq a => [a] -> [a]
+  Id  GHC.Internal.Data.OldList.sort  ::  Ord a => [a] -> [a]
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Id  GHC.Internal.Data.Foldable.length  ::  Foldable a => a a -> Int
+  Id  GHC.Internal.Data.OldList.group  ::  Eq a => [a] -> [[a]]

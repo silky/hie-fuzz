@@ -1,0 +1,25 @@
+imports in scope: ["Control.Applicative","Control.Monad","Data.Bool","Data.Char","Data.Either","Data.Eq","Data.Foldable","Data.Function","Data.Functor","Data.List","Data.Maybe","Data.Ord","Data.Traversable","Data.Tuple","GHC.Base","GHC.Classes","GHC.Enum","GHC.Internal.Base","GHC.Internal.Classes","GHC.Internal.Data.Bool","GHC.Internal.Data.Either","GHC.Internal.Data.Eq","GHC.Internal.Data.Maybe","GHC.Internal.Data.Ord","GHC.Internal.Enum","GHC.Internal.List","GHC.Internal.Maybe","GHC.Internal.Num","GHC.Internal.Read","GHC.Internal.Real","GHC.Internal.Show","GHC.List","GHC.Num","GHC.Read","GHC.Real","GHC.Show","GHC.Tuple","GHC.Types","Prelude"]
+
+function span: SrcSpanMultiLine "tests/T05_WhereHeavy.hs" 21 1 27 23
+
+holes (20):
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Id  GHC.Internal.Data.Foldable.sum  ::  Foldable a => Num a => a a -> a
+  Id  GHC.Internal.Base.map  ::  (a -> b) -> [a] -> [b]
+  Expr IfFlip SrcSpanOneLine "tests/T05_WhereHeavy.hs" 24 21 28 SrcSpanOneLine "tests/T05_WhereHeavy.hs" 24 34 35 SrcSpanOneLine "tests/T05_WhereHeavy.hs" 24 41 53  ::  
+  Id  GHC.Internal.Data.Foldable.null  ::  Foldable a => a a -> Bool
+  Lit  ::  Int
+  Id  GHC.Internal.List.head  ::  HasCallStack => [a] -> a
+  Id  GHC.Internal.Num.*  ::  Num a => a -> a -> a
+  Lit  ::  Int
+  Id  GHC.Internal.Data.Foldable.length  ::  Foldable a => a a -> Int
+  Id  GHC.Internal.List.filter  ::  (a -> Bool) -> [a] -> [a]
+  Id  GHC.Internal.Num.*  ::  Num a => a -> a -> a
+  Lit  ::  Int
+  Id  GHC.Internal.Num.*  ::  Num a => a -> a -> a
+  Lit  ::  a
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Lit  ::  a
+  Id  GHC.Classes.<  ::  Ord a => a -> a -> Bool
+  Lit  ::  a

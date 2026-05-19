@@ -1,0 +1,6 @@
+dist-newstyle
+.direnv
+.cache
+.hie
+result
+.ghc.environment*

@@ -1,0 +1,7 @@
+imports in scope: ["Data.List","GHC.Types"]
+
+function span: SrcSpanOneLine "tests/T20_NoImplicitPrelude.hs" 22 1 27
+
+holes (2):
+  Id  GHC.Internal.Data.OldList.sort  ::  Ord a => [a] -> [a]
+  Id  GHC.Internal.List.reverse  ::  [a] -> [a]

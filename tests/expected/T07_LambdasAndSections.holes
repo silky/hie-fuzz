@@ -1,0 +1,37 @@
+imports in scope: ["Control.Applicative","Control.Monad","Data.Bool","Data.Char","Data.Either","Data.Eq","Data.Foldable","Data.Function","Data.Functor","Data.List","Data.Maybe","Data.Ord","Data.Traversable","Data.Tuple","GHC.Base","GHC.Classes","GHC.Enum","GHC.Internal.Base","GHC.Internal.Classes","GHC.Internal.Data.Bool","GHC.Internal.Data.Either","GHC.Internal.Data.Eq","GHC.Internal.Data.Maybe","GHC.Internal.Data.Ord","GHC.Internal.Enum","GHC.Internal.List","GHC.Internal.Maybe","GHC.Internal.Num","GHC.Internal.Read","GHC.Internal.Real","GHC.Internal.Show","GHC.List","GHC.Num","GHC.Read","GHC.Real","GHC.Show","GHC.Tuple","GHC.Types","Prelude"]
+
+function span: SrcSpanMultiLine "tests/T07_LambdasAndSections.hs" 23 1 28 55
+
+holes (32):
+  Id  GHC.Internal.Data.Foldable.sum  ::  Foldable a => Num a => a a -> a
+  Id  GHC.Internal.Base.map  ::  (a -> b) -> [a] -> [b]
+  Id  GHC.Internal.Num.*  ::  Num a => a -> a -> a
+  Lit  ::  Int
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Lit  ::  Int
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Id  GHC.Internal.Data.Foldable.length  ::  Foldable a => a a -> Int
+  Id  GHC.Internal.List.filter  ::  (a -> Bool) -> [a] -> [a]
+  Id  GHC.Classes.>  ::  Ord a => a -> a -> Bool
+  Lit  ::  Int
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Id  GHC.Internal.Data.Foldable.sum  ::  Foldable a => Num a => a a -> a
+  Id  GHC.Internal.Base.map  ::  (a -> b) -> [a] -> [b]
+  Id  GHC.Internal.Num.subtract  ::  Num a => a -> a -> a
+  Lit  ::  Int
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Id  GHC.Internal.Data.Foldable.product  ::  Foldable a => Num a => a a -> a
+  Id  GHC.Internal.List.filter  ::  (a -> Bool) -> [a] -> [a]
+  Id  GHC.Classes./=  ::  Eq a => a -> a -> Bool
+  Lit  ::  Int
+  Id  GHC.Internal.Base.map  ::  (a -> b) -> [a] -> [b]
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Lit  ::  Int
+  Id  GHC.Internal.Num.+  ::  Num a => a -> a -> a
+  Id  GHC.Internal.Data.Foldable.length  ::  Foldable a => a a -> Int
+  Id  GHC.Internal.List.takeWhile  ::  (a -> Bool) -> [a] -> [a]
+  Id  GHC.Classes.<  ::  Ord a => a -> a -> Bool
+  Lit  ::  Int
+  Id  GHC.Internal.List.dropWhile  ::  (a -> Bool) -> [a] -> [a]
+  Id  GHC.Classes.==  ::  Eq a => a -> a -> Bool
+  Lit  ::  Int
