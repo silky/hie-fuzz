@@ -4,7 +4,7 @@
 module Main (main) where
 
 import Control.Exception (try, SomeException)
-import Control.Monad (foldM, when)
+import Control.Monad (foldM, forM, when)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import System.IO.Unsafe (unsafePerformIO)
 import qualified Data.ByteString as BS
@@ -33,7 +33,7 @@ import System.Directory
 import System.IO.Temp (withSystemTempDirectory)
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (ExitCode(..), exitFailure)
-import System.FilePath ((</>), takeFileName, takeDirectory, makeRelative)
+import System.FilePath ((</>), takeFileName, takeDirectory, takeBaseName, makeRelative)
 import System.IO (hPutStrLn, stderr, stdout)
 import System.Process (readCreateProcessWithExitCode, proc, CreateProcess(..))
 import System.Random (StdGen, mkStdGen, newStdGen, randomR, split)
@@ -897,9 +897,10 @@ resolveCabalFallback args
           -- `OverloadedStrings`, etc. fails at parse time. Find the
           -- package-local cabal file (closest to the source) and
           -- extract those settings.
-          pkgArgs <- collectPackageGhcArgs (aSource args)
+          pkgArgs     <- collectPackageGhcArgs    (aSource args)
+          autogenDirs <- collectPackageAutogenDirs (aSource args)
           pure $ Just session
-            { scIncludeDirs  = scIncludeDirs  session ++ aIncludeDirs args
+            { scIncludeDirs  = scIncludeDirs  session ++ autogenDirs ++ aIncludeDirs args
             , scExtraGhcArgs = scExtraGhcArgs session ++ pkgArgs ++ aGhcArgs args
             }
 
@@ -934,6 +935,53 @@ collectPackageGhcArgs srcPath = do
         Left _    -> do
           contents <- readFile cabal
           pure (parseCabalGhcArgsFallback contents)
+
+-- | Locate the per-package Cabal autogen directories for the package
+-- containing SRCPATH. Cabal writes `Paths_<pkg>.hs`,
+-- `PackageInfo_<pkg>.hs`, and `cabal_macros.h` under:
+--   <root>/dist-newstyle/build/<arch>/<ghc>/<pkg>-<ver>/build/autogen/
+-- Without that dir on the `-i` path, GHC reports `Paths_<pkg>` as a
+-- hidden module of the in-place package (because the env file makes the
+-- package visible but the module is in `other-modules`, not exposed).
+-- Returns [] if dist-newstyle isn't there yet -- caller treats absence
+-- as "nothing to add", not as an error.
+collectPackageAutogenDirs :: FilePath -> IO [FilePath]
+collectPackageAutogenDirs srcPath = do
+  absSrc <- makeAbsolute srcPath
+  mCabal <- findPackageCabal (takeDirectory absSrc)
+  case mCabal of
+    Nothing -> pure []
+    Just cabalPath -> do
+      let pkgName = takeBaseName cabalPath
+      mRoot <- findCabalRoot srcPath
+      case mRoot of
+        Nothing   -> pure []
+        Just root -> do
+          let distBuild = root </> "dist-newstyle" </> "build"
+          archs <- listDirIfExists distBuild
+          fmap concat . forM archs $ \arch -> do
+            ghcs <- listDirIfExists (distBuild </> arch)
+            fmap concat . forM ghcs $ \ghc -> do
+              let base = distBuild </> arch </> ghc
+              pkgDirs <- listDirIfExists base
+              let matches = [ base </> p | p <- pkgDirs, matchesPkg pkgName p ]
+              fmap concat . forM matches $ \pkgDir -> do
+                let autogen = pkgDir </> "build" </> "autogen"
+                ok <- doesDirectoryExist autogen
+                pure [autogen | ok]
+  where
+    -- Cabal lays out dist-newstyle as `<pkg>-<version>/`. Require the
+    -- separator so `hydra-node` doesn't accidentally match a
+    -- hypothetical `hydra-node-extra-1.0.0/`.
+    matchesPkg pkg dir =
+      pkg `isPrefixOf` dir
+        && case drop (length pkg) dir of
+             '-':_ -> True
+             _     -> False
+
+    listDirIfExists d = do
+      ok <- doesDirectoryExist d
+      if ok then listDirectory d else pure []
 
 -- | Pull every component's BuildInfo out of the GPD and union the GHC
 -- flags they collectively imply. Components are: library, sub-libraries,
