@@ -21,6 +21,7 @@ import HieFuzz
   ( defaultConfig, Config(..)
   , Prepared, prepareForMutation, mutatePrepared )
 import HieFuzz.Driver (defaultSessionConfig)
+import qualified UnitTests
 
 main :: IO ()
 main = defaultMain $ testGroup "hie-fuzz"
@@ -40,6 +41,8 @@ main = defaultMain $ testGroup "hie-fuzz"
             \| awk '/typecheck pass/ { if ($5 != 0) { print; bad=1 } } END { exit bad }'"
             @?? "non-typesafe mutation produced"
       ]
+
+  , UnitTests.unitTests
 
   , testGroup "in-process library API"
       -- R8: exercises `prepareForMutation` + `mutatePrepared` directly from

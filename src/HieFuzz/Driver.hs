@@ -35,6 +35,8 @@ import GHC.Tc.Types (TcGblEnv)
 import GHC.Types.Name.Cache (initNameCache)
 import GHC.Types.SrcLoc (mkGeneralLocated)
 
+import HieFuzz.StderrCapture (withCapturedStderr)
+
 data DriverError
   = GhcCompileFailed { ghcExitCode :: !Int, ghcStderr :: !String }
   | HieFileMissing  { expectedPath :: !FilePath }
@@ -316,7 +318,14 @@ compileToHieRich
 compileToHieRich cfg srcPath = withMaybeCwd (scCwd cfg) $ do
   srcBytes <- BS.readFile srcPath
   libdir   <- trimEnd <$> readProcess "ghc" ["--print-libdir"] ""
-  attempt  <- try $ withSystemTempDirectory "hie-fuzz-lib-" $ \tmp -> do
+  -- Redirect fd 2 for the duration of the GHC-API run so that
+  -- bare OS-level error messages (e.g., the dyn linker's
+  -- "undefined symbol ... GLIBC_PRIVATE" when a Nix glibc is
+  -- inconsistent) don't leak into hie-fuzz's stderr unattributed.
+  -- On success we discard the captured text; on failure we fold it
+  -- into the structured error so the caller can see what GHC saw.
+  (attempt, capturedStderr) <- withCapturedStderr $
+    try $ withSystemTempDirectory "hie-fuzz-lib-" $ \tmp -> do
     GHC.runGhc (Just libdir) $ do
       dflags0 <- GHC.getSessionDynFlags
       let envArgs = case scPackageEnv cfg of
@@ -377,9 +386,19 @@ compileToHieRich cfg srcPath = withMaybeCwd (scCwd cfg) $ do
               hf <- liftIO (loadHieFile hiePath)
               pure (Right (CompiledModule hf srcBytes hsc tcg))
   case attempt :: Either SomeException (Either DriverError CompiledModule) of
-    Left e             -> pure (Left (GhcApiFailed (show e)))
-    Right r            -> pure r
+    Left e  -> pure (Left (GhcApiFailed (withCapturedNote capturedStderr (show e))))
+    Right (Left e) -> case e of
+      GhcApiFailed msg -> pure (Left (GhcApiFailed (withCapturedNote capturedStderr msg)))
+      _                -> pure (Left e)
+    Right (Right r) -> pure (Right r)
   where
     trimEnd = reverse . dropWhile (`elem` ['\n', '\r', ' ']) . reverse
     withMaybeCwd Nothing   act = act
     withMaybeCwd (Just d)  act = withCurrentDirectory d act
+    -- Append the captured stderr to a failure message when there's
+    -- anything to add. Stripped of trailing whitespace so a clean
+    -- "no stderr" path doesn't render as "...\n\n".
+    withCapturedNote captured msg =
+      let trimmed = reverse (dropWhile (`elem` ['\n',' ','\t','\r']) (reverse captured))
+      in if null trimmed then msg
+         else msg <> "\nstderr from GHC API:\n" <> trimmed
